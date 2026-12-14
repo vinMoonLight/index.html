@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Radar Satelit</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark}
+body{margin:0;background:#07120c;color:#d8ffe6;font:600 16px/1.5 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) 12px calc(24px + env(safe-area-inset-bottom))}
+h1,h2{color:#5cff96;margin:0}h2{font-size:1.1rem}
+.redup{color:#80b592;margin:0}
+.kotak{background:#0d2016;border:1px solid #1f3d2a;border-radius:18px;padding:14px;margin:16px 0}
+button{display:block;width:100%;font:inherit;color:inherit;background:#0a1a11;border:1px solid #1f3d2a;border-radius:14px;padding:12px 14px;margin:10px 0;text-align:left}
+button small{display:block;color:#80b592;font-size:.85rem}
+button[aria-pressed=true]{border:2px solid #5cff96}
+.utama{background:#5cff96;color:#07120c;text-align:center;padding:16px}
+.tengah{text-align:center}
+canvas{width:100%;aspect-ratio:1;display:block;margin:12px 0}
+footer{text-align:center;font-size:.9rem}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>🛰️ Radar Satelit</h1>
+<p class="redup">Made by Vinz and Claude</p>
+
+<section id="awal">
+<p class="redup">Pilih mode lalu tekan Mulai</p>
+<div class="kotak">
+<h2>Mau lacak apa?</h2>
+<button data-m="starlink" aria-pressed="true">Starlink (SpaceX)<small>Ribuan satelit, radius peringatan 200 km</small></button>
+<button data-m="stations" aria-pressed="false">Stasiun luar angkasa<small>ISS, Tiangong, dll, radius peringatan 1.000 km</small></button>
+<button data-m="active" aria-pressed="false">Semua satelit aktif<small>Belasan ribu satelit (agak berat)</small></button>
+<button class="utama" id="mulai">Mulai (izinkan lokasi GPS)</button>
+<button class="tengah" id="tombolAbout">ℹ️ About</button>
+<p class="redup" id="about" hidden>Radar Satelit menunjukkan satelit yang sedang lewat di sekitar atas rumahmu. Data orbit dari CelesTrak, posisinya perkiraan.</p>
+<p class="redup">Browser akan meminta izin lokasi. Tekan Izinkan. Lokasi hanya dipakai di HP kamu untuk menghitung arah satelit, tidak dikirim ke mana-mana.</p>
+</div>
+</section>
+
+<section id="radar" hidden>
+<p id="status" role="status"></p>
+<canvas id="c" width="1000" height="1000" aria-label="Radar satelit di sekitar lokasimu"></canvas>
+<div id="daftar"></div>
+<button class="tengah" id="kembali">Ganti mode</button>
+</section>
+
+<footer>© 2026 Vinz and Claude. All rights reserved. Please do not copy, redistribute, or republish this app without permission from the creator.</footer>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@6.0.1/dist/satellite.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),c=$('c').getContext('2d'),R=Math.PI/180;
+let mode='starlink',sats=[],saya,timer,sesi=0;
+for(const b of document.querySelectorAll('[data-m]'))b.onclick=()=>{
+  mode=b.dataset.m;
+  for(const x of document.querySelectorAll('[data-m]'))x.setAttribute('aria-pressed',x===b);
+};
+$('tombolAbout').onclick=()=>$('about').hidden=!$('about').hidden;
+function layar(radar){$('awal').hidden=radar;$('radar').hidden=!radar;scrollTo(0,0);}
+$('kembali').onclick=()=>{sesi++;clearTimeout(timer);layar(false);};
+async function data(grup){
+  const url='https://celestrak.org/NORAD/elements/gp.php?GROUP='+grup+'&FORMAT=json';
+  let cache,lama;
+  try{cache=await caches.open('satelit');lama=await cache.match(url);}catch(e){}
+  if(lama&&Date.now()-Number(lama.headers.get('x-waktu'))<72e5)return lama.json();
+  try{
+    const r=await fetch(url);
+    if(!r.ok)throw 0;
+    const teks=await r.text(),hasil=JSON.parse(teks);
+    try{await cache.put(url,new Response(teks,{headers:{'x-waktu':Date.now()}}));}catch(e){}
+    return hasil;
+  }catch(e){if(lama)return lama.json();throw e;}
+}
+$('mulai').onclick=()=>{
+  const ini=++sesi,status=t=>{if(ini===sesi)$('status').textContent=t;};
+  layar(true);$('daftar').replaceChildren();c.clearRect(0,0,1000,1000);
+  status('Mencari lokasimu…');
+  const gagal=()=>status('Lokasi tidak terbaca. Buka lewat link https (github.io) dan izinkan lokasi.');
+  if(!navigator.geolocation||!window.satellite)return gagal();
+  navigator.geolocation.getCurrentPosition(async p=>{
+    saya={latitude:p.coords.latitude*R,longitude:p.coords.longitude*R,height:0};
+    status('Mengambil data satelit…');
+    try{
+      const d=await data(mode);
+      if(ini!==sesi)return;
+      sats=d.map(o=>({nama:o.OBJECT_NAME,rec:satellite.json2satrec(o)}));
+      hitung(ini);
+    }catch(e){status('Data satelit gagal diambil. Coba lagi nanti.');}
+  },gagal,{enableHighAccuracy:true,timeout:15000});
+};
+function hitung(ini){
+  if(ini!==sesi)return;
+  const t=new Date(),gmst=satellite.gstime(t),batas=mode==='stations'?1000:200,dekat=[];
+  for(const s of sats){
+    const pv=satellite.propagate(s.rec,t);
+    if(!pv||!pv.position)continue;
+    const g=satellite.eciToGeodetic(pv.position,gmst);
+    const cos=Math.sin(saya.latitude)*Math.sin(g.latitude)+Math.cos(saya.latitude)*Math.cos(g.latitude)*Math.cos(g.longitude-saya.longitude);
+    const jarak=6371*Math.acos(Math.max(-1,Math.min(1,cos)));
+    if(!(jarak<=batas))continue;
+    const l=satellite.ecfToLookAngles(saya,satellite.eciToEcf(pv.position,gmst));
+    dekat.push({nama:s.nama,jarak,az:l.azimuth,el:l.elevation/R,tinggi:g.height});
+  }
+  dekat.sort((a,b)=>a.jarak-b.jarak);
+  $('status').textContent=dekat.length?'⚠️ '+dekat.length+' satelit dalam radius '+batas+' km!':'Belum ada satelit dalam radius '+batas+' km.';
+  gambar(dekat,batas);
+  $('daftar').replaceChildren(...dekat.slice(0,10).map((o,n)=>{
+    const d=document.createElement('div'),k=document.createElement('div');
+    d.className='kotak';d.textContent=(n+1)+'. '+o.nama;k.className='redup';
+    const arah=['Utara','Timur Laut','Timur','Tenggara','Selatan','Barat Daya','Barat','Barat Laut'][Math.round(o.az/R/45)%8];
+    k.textContent=arah+', dongak '+o.el.toFixed(0)+'°, jarak di peta '+o.jarak.toFixed(0)+' km, tinggi '+o.tinggi.toFixed(0)+' km';
+    d.append(k);return d;
+  }));
+  timer=setTimeout(()=>hitung(ini),mode==='active'?5000:2000);
+}
+function gambar(dekat,batas){
+  c.clearRect(0,0,1000,1000);
+  c.strokeStyle='#5cff9666';c.lineWidth=3;
+  for(const r of[150,300,450]){c.beginPath();c.arc(500,500,r,0,7);c.stroke();}
+  c.textAlign='center';c.textBaseline='middle';c.font='bold 32px system-ui';c.fillStyle='#5cff96';
+  c.fillText('U',500,24);c.fillText('T',976,500);c.fillText('S',500,976);c.fillText('B',24,500);
+  c.fillText('🏠',500,500);
+  dekat.slice(0,50).forEach((o,n)=>{
+    const r=o.jarak/batas*450,x=500+r*Math.sin(o.az),y=500-r*Math.cos(o.az);
+    c.beginPath();c.arc(x,y,20,0,7);c.fill();
+    if(n<10){c.fillStyle='#07120c';c.fillText(n+1,x,y);c.fillStyle='#5cff96';}
+  });
+}
+</script>
+</body>
+</html>
